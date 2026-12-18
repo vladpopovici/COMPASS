@@ -243,3 +243,36 @@ def test_tdpp_tissue_regions_with_blur():
     assert kinds == {"blur"} and r["info"]["blur_mm2"] > 0
     off = tissue_regions(_RegionRaster(img, nlevels=3, mpp0=2.0), method="td++", work_mpp=8.0, blur=False)
     assert off["pieces"][0]["outline"].bounds[2] > 1300 and off["artifacts"] == []
+
+
+def test_tdpp_weak_evidence():
+    """Faint mucin (an eosin tint) and fat (faint membranes) inside tissue are kept; glass with its own pink tint,
+    as some scanners give it, is no tissue."""
+    from compass.processing.tissue import tdpp_masks
+    rng = np.random.default_rng(3)
+    h, w = 260, 400
+    yy, xx = np.mgrid[:h, :w]
+    glass = np.array([249.0, 241.0, 247.0])                            # pink-tinted glass
+    img = glass + rng.normal(0, 1.2, (h, w, 3))
+    disc = ((yy - 130) / 100) ** 2 + ((xx - 170) / 130) ** 2 < 1
+    pool = ((yy - 110) / 22) ** 2 + ((xx - 130) / 35) ** 2 < 1        # mucin: ~0.02 green OD above the glass
+    fat = ((yy - 160) / 25) ** 2 + ((xx - 220) / 30) ** 2 < 1         # fat: membranes 1 px, 14 levels, every 6 px
+    tissue = disc & ~pool & ~fat
+    tex = rng.integers(0, 40, (h, w))
+    img[tissue] = np.stack([200 - tex, 110 + tex // 2, 175 - tex // 3], -1)[tissue]
+    img[pool] = glass * [0.995, 0.95, 0.99] + rng.normal(0, 1.2, (int(pool.sum()), 3))
+    memb = fat & ((yy % 6 == 0) | (xx % 6 == 0))
+    img[memb] -= 14.0                                                 # OD < od_low (0.03)
+    img = np.clip(img, 0, 255).astype(np.uint8)
+    r = tdpp_masks(img, 8.0)
+    m = r["tissue"]
+    assert m[pool].mean() > 0.95 and m[fat].mean() > 0.95
+    assert not m[~ndimage_dilate(disc, 6)].any()                       # tinted glass stays background
+    assert r["info"]["weak_mm2"] > 0
+    off = tdpp_masks(img, 8.0, tint_low=9.0, texture_low=0.0)["tissue"]
+    assert off[pool].mean() < 0.5 and off[fat].mean() < 0.5
+
+
+def ndimage_dilate(mask, n):
+    from scipy import ndimage
+    return ndimage.binary_dilation(mask, iterations=n)

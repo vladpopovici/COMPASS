@@ -362,6 +362,11 @@ TDPP_DEFAULTS: dict = {
     "bg_block_um": 500.0,    # block size for the local background (uneven lighting)
     "od_low": 0.03,          # hysteresis: tissue grows into pixels with max-channel OD >= od_low ...
     "od_high": 0.15,         # ... from seeds with OD >= od_high
+    "tint_low": 0.01,        # weak evidence: eosin tint (green OD above red/blue) >= this, over ~tint_um (mucin) ...
+    "tint_um": 15.0,         # ... smoothing radius of the tint
+    "texture_low": 2.0,      # weak evidence: band-pass grey-level energy >= this (fat-cell membranes); 0: off
+    "texture_um": 22.0,      # smoothing radius of the texture energy
+    "weak_open_um": 24.0,    # weak-only areas thinner than about twice this are dropped (the rim of stained tissue)
     "open_um": 0.0,          # radius of an opening against hairlines (0: none; it erases fat-cell membranes)
     "close_um": 32.0,        # radius of the closing that rejoins broken fat-cell membranes and loose stroma
     "speck_mm2": 0.005,      # objects smaller than this are dropped (dust, debris)
@@ -383,8 +388,10 @@ TDPP_DEFAULTS: dict = {
 
 def _od(img: np.ndarray, block_px: int) -> np.ndarray:
     """Optical density of each channel relative to the *local* background: per block, the 90th percentile of the
-    bright, colourless pixels (grey >= 200, saturation < 0.15), blocks without enough of them filled with the median
-    of the others, smoothed and resized to the image. Corrects uneven lighting before thresholding. Pure white pixels
+    bright, colourless pixels (grey >= 200, saturation < 0.15) whose tint (green below red and blue) is at most
+    6 levels above the slide's glass (the most common tint of such pixels; glass is pink-tinted on some slides): so
+    faintly stained mucin is no glass. Blocks without enough of them are filled from the nearest block with glass;
+    the result is smoothed and resized to the image. Corrects uneven lighting before thresholding. Pure white pixels
     (all channels >= 254: the area a scanner did not scan, filled in) are no background sample and get OD 0, so the
     scanned glass next to them does not look like faint tissue."""
     f = img.astype(np.float32)
@@ -393,6 +400,11 @@ def _od(img: np.ndarray, block_px: int) -> np.ndarray:
     sat = (f.max(2) - f.min(2)) / np.maximum(f.max(2), 1.0)
     unscanned = f.min(2) >= 254
     cand = (grey >= 200) & (sat < 0.15) & ~unscanned
+    tint = np.minimum(f[..., 0], f[..., 2]) - f[..., 1]
+    if cand.any():
+        t = np.clip(np.round(tint[cand]).astype(np.int64) + 64, 0, 191)
+        glass_tint = int(np.argmax(np.bincount(t, minlength=192))) - 64
+        cand &= tint <= glass_tint + 6.0
     nby, nbx = max(1, -(-h // block_px)), max(1, -(-w // block_px))
     bg = np.full((nby, nbx, 3), np.nan, np.float32)
     for by in range(nby):
@@ -402,8 +414,11 @@ def _od(img: np.ndarray, block_px: int) -> np.ndarray:
             if c.sum() >= 0.1 * c.size or (c.sum() >= 50 and c.sum() >= 0.5 * (~unscanned[sl]).sum()):
                 bg[by, bx] = np.percentile(f[sl][c], 90, axis=0)
     ok = ~np.isnan(bg[..., 0])
-    fill = np.median(bg[ok], axis=0) if ok.any() else np.full(3, 255.0, np.float32)
-    bg[~ok] = fill
+    if not ok.any():
+        bg[:] = 255.0
+    elif not ok.all():                      # nearest block with glass (tissue-dense blocks have none)
+        idx = ndimage.distance_transform_edt(~ok, return_distances=False, return_indices=True)
+        bg = bg[idx[0], idx[1]]
     if nby > 1 or nbx > 1:
         bg = cv2.GaussianBlur(bg, (3, 3), 0, borderType=cv2.BORDER_REPLICATE)
     bg = cv2.resize(bg, (w, h), interpolation=cv2.INTER_LINEAR) if (nby, nbx) != (h, w) else bg
@@ -427,7 +442,11 @@ def tdpp_masks(img: np.ndarray, mpp: float, **params) -> dict:
     """td++ on an RGB image at ``mpp`` microns per pixel (the 8 um/px level, typically).
 
     1. optical density against the local background (uneven lighting);
-    2. tissue by hysteresis on the max-channel OD (``od_high`` seeds grown into ``od_low``);
+    2. tissue by hysteresis: seeds with max-channel OD >= ``od_high`` grown into pixels with OD >= ``od_low`` or
+       weak evidence: an eosin tint >= ``tint_low`` (green OD above the mean of red and blue, smoothed over
+       ``tint_um``: faint mucin) or a band-pass grey-level energy >= ``texture_low`` (smoothed over ``texture_um``:
+       the membranes of fat cells); weak evidence counts only where it connects to tissue, and areas of weak evidence
+       alone are opened with ``weak_open_um`` (the band-pass and the smoothing leave a thin rim around stained tissue);
     3. closing (``close_um``: broken fat-cell membranes, loose stroma), optional opening (``open_um``), objects
        < ``speck_mm2`` dropped;
     4. holes < ``hole_area_mm2`` filled (fat cells), larger ones stay background, also inside the tissue;
@@ -450,8 +469,36 @@ def tdpp_masks(img: np.ndarray, mpp: float, **params) -> dict:
     n_px = lambda mm2: max(1, round(mm2 / px_area))
     od = _od(img, max(8, round(p["bg_block_um"] / mpp)))
     odmax, odmean = od.max(2), od.mean(2)
-    from skimage.filters import apply_hysteresis_threshold
-    tissue = apply_hysteresis_threshold(odmax, p["od_low"], p["od_high"])
+    unscanned = img.min(2) >= 254
+    w = (~unscanned).astype(np.float32)
+
+    def smooth(a, um):                      # normalised: unscanned pixels carry no weight
+        s = max(um / mpp / 2.0, 0.5)
+        return ndimage.gaussian_filter(a * w, s) / np.maximum(ndimage.gaussian_filter(w, s), 1e-3)
+
+    # weak evidence is faint by definition: both signals are clipped to faint amplitudes before smoothing, so the
+    # strong edges of stained tissue do not spread a halo over the glass
+    tl, xl = p["tint_low"], p["texture_low"]
+    tint = smooth(np.clip(od[..., 1] - 0.5 * (od[..., 0] + od[..., 2]), -4 * tl, 4 * tl), p["tint_um"])
+    low = (odmax >= p["od_low"]) | (tint >= tl)
+    texture = np.zeros_like(odmax)
+    if xl > 0:
+        g = img.mean(2, dtype=np.float32)
+        dog = ndimage.gaussian_filter(g, 0.7) - ndimage.gaussian_filter(g, 2.0)
+        texture = np.sqrt(smooth(np.clip(dog, -3 * xl, 3 * xl) ** 2, p["texture_um"]))
+        # the edge of an unscanned (filled-in white) area is no texture
+        texture[ndimage.binary_dilation(unscanned, iterations=max(3, round(p["texture_um"] / mpp)))] = 0.0
+        low |= texture >= xl
+    low &= ~unscanned
+    lab, n = ndimage.label(low)
+    seeded = np.zeros(n + 1, bool)
+    seeded[np.unique(lab[(odmax >= p["od_high"]) & low])] = True
+    seeded[0] = False
+    tissue = seeded[lab]
+    r = round(p["weak_open_um"] / mpp)
+    if r >= 1:
+        strong = tissue & (odmax >= p["od_low"])
+        tissue = strong | skm.binary_opening(tissue & ~strong, skm.disk(r))
     r = round(p["open_um"] / mpp)
     if r >= 1:
         tissue = skm.binary_opening(tissue, skm.disk(r))
@@ -479,6 +526,7 @@ def tdpp_masks(img: np.ndarray, mpp: float, **params) -> dict:
             grey[sl] |= piece
     tissue &= ~grey
     info = {"method": "td++", "params": p, "work_mpp": float(mpp),
+            "weak_mm2": round(float((tissue & (odmax < p["od_low"])).sum()) * px_area, 4),
             "tissue_mm2_before_artifacts": round(before * px_area, 4),
             "dark_mm2": round(float(dark.sum()) * px_area, 4), "grey_mm2": round(float(grey.sum()) * px_area, 4),
             "fragments_dropped": n_drop, "tissue_mm2": round(float(tissue.sum()) * px_area, 4)}
