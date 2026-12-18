@@ -20,7 +20,7 @@ Typical use, e.g. to find the region worth keeping on a slide::
 __author__ = "Vlad Popovici <popovici@bioxlab.org>"
 
 __all__ = ["detect_foreground", "foreground_bbox", "mask_to_polygons", "tissue_regions",
-           "METHODS"]
+           "tdpp_masks", "tdpp_foreground", "blur_blocks", "TDPP_DEFAULTS", "METHODS"]
 
 from collections.abc import Callable
 
@@ -57,6 +57,10 @@ def detect_foreground(img: np.ndarray, method: str = "fast-he",
             - ``"simple-he"``: G-plane threshold estimated by 2-means
               clustering, refined with H/E stain rules; H&E slides. See
               :func:`he_simple_foreground`.
+            - ``"td++"``: optical density against the local background, hysteresis,
+              holes and fragments rules, dark artifacts removed; see
+              :func:`tdpp_masks` (the out-of-focus check needs the pyramid:
+              :func:`tissue_regions`).
             - ``"simple"``: robust threshold on the L plane (Lab space),
               assuming a bimodal distribution. See :func:`simple_foreground`.
             - ``"htk"``: Gaussian-mixture model of the grey-level histogram,
@@ -349,12 +353,196 @@ def _estimate_variance(x: np.ndarray, y: np.ndarray, peak: float) -> float:
     return -1
 
 
+# ----------------------------------------------------------------------
+# td++: stricter tissue detection with artifact removal
+# ----------------------------------------------------------------------
+
+#: Defaults of td++ (lengths in microns, areas in mm^2, optical densities in log10 units).
+TDPP_DEFAULTS: dict = {
+    "bg_block_um": 500.0,    # block size for the local background (uneven lighting)
+    "od_low": 0.03,          # hysteresis: tissue grows into pixels with max-channel OD >= od_low ...
+    "od_high": 0.15,         # ... from seeds with OD >= od_high
+    "open_um": 0.0,          # radius of an opening against hairlines (0: none; it erases fat-cell membranes)
+    "close_um": 32.0,        # radius of the closing that rejoins broken fat-cell membranes and loose stroma
+    "speck_mm2": 0.005,      # objects smaller than this are dropped (dust, debris)
+    "hole_area_mm2": 0.05,   # holes smaller than this are filled (fat cells); larger ones are background
+    "keep_frac": 0.005,      # a piece is kept only if >= keep_frac of the largest piece ...
+    "min_area_mm2": 0.25,    # ... and >= min_area_mm2
+    "dark_od": 0.8,          # dark artifact: mean OD >= dark_od ...
+    "dark_chroma": 0.35,     # ... and colourless: (max - min) / mean channel OD <= dark_chroma (ink, marker crosses)
+    "dark_min_mm2": 0.01,    # smallest dark artifact
+    "dark_margin_um": 24.0,  # margin cut around a dark artifact (its lighter rim)
+    "grey_chroma": 0.4,      # unstained piece: median OD chroma of its stained pixels below this (dirt, coverslip edge)
+    "blur": True,            # out-of-focus blocks (needs the pyramid: tissue_regions only)
+    "blur_mpp": 2.0,         # resolution of the blur check
+    "blur_block_um": 500.0,  # block size of the blur check
+    "blur_rel": 0.2,         # a block is blurred when its Laplacian variance < blur_rel x the slide's median
+    "blur_min_tissue": 0.5,  # only blocks with at least this tissue fraction are judged
+}
+
+
+def _od(img: np.ndarray, block_px: int) -> np.ndarray:
+    """Optical density of each channel relative to the *local* background: per block, the 90th percentile of the
+    bright, colourless pixels (grey >= 200, saturation < 0.15), blocks without enough of them filled with the median
+    of the others, smoothed and resized to the image. Corrects uneven lighting before thresholding. Pure white pixels
+    (all channels >= 254: the area a scanner did not scan, filled in) are no background sample and get OD 0, so the
+    scanned glass next to them does not look like faint tissue."""
+    f = img.astype(np.float32)
+    h, w = f.shape[:2]
+    grey = f.mean(2)
+    sat = (f.max(2) - f.min(2)) / np.maximum(f.max(2), 1.0)
+    unscanned = f.min(2) >= 254
+    cand = (grey >= 200) & (sat < 0.15) & ~unscanned
+    nby, nbx = max(1, -(-h // block_px)), max(1, -(-w // block_px))
+    bg = np.full((nby, nbx, 3), np.nan, np.float32)
+    for by in range(nby):
+        for bx in range(nbx):
+            sl = (slice(by * block_px, (by + 1) * block_px), slice(bx * block_px, (bx + 1) * block_px))
+            c = cand[sl]
+            if c.sum() >= 0.1 * c.size or (c.sum() >= 50 and c.sum() >= 0.5 * (~unscanned[sl]).sum()):
+                bg[by, bx] = np.percentile(f[sl][c], 90, axis=0)
+    ok = ~np.isnan(bg[..., 0])
+    fill = np.median(bg[ok], axis=0) if ok.any() else np.full(3, 255.0, np.float32)
+    bg[~ok] = fill
+    if nby > 1 or nbx > 1:
+        bg = cv2.GaussianBlur(bg, (3, 3), 0, borderType=cv2.BORDER_REPLICATE)
+    bg = cv2.resize(bg, (w, h), interpolation=cv2.INTER_LINEAR) if (nby, nbx) != (h, w) else bg
+    bg = np.maximum(bg.reshape(h, w, 3), 1.0)
+    od = -np.log10(np.clip((f + 1.0) / (bg + 1.0), 1e-3, 1.0))
+    od[unscanned] = 0.0
+    return od
+
+
+def _keep_pieces(mask: np.ndarray, min_px: float, keep_frac: float) -> tuple[np.ndarray, int]:
+    """Components >= max(min_px, keep_frac x the largest); -> (mask, number dropped)."""
+    lab, n = ndimage.label(mask)
+    if n == 0:
+        return mask, 0
+    areas = np.bincount(lab.ravel(), minlength=n + 1)[1:]
+    keep = areas >= max(min_px, keep_frac * areas.max())
+    return keep[lab - 1] & (lab > 0), int((~keep).sum())
+
+
+def tdpp_masks(img: np.ndarray, mpp: float, **params) -> dict:
+    """td++ on an RGB image at ``mpp`` microns per pixel (the 8 um/px level, typically).
+
+    1. optical density against the local background (uneven lighting);
+    2. tissue by hysteresis on the max-channel OD (``od_high`` seeds grown into ``od_low``);
+    3. closing (``close_um``: broken fat-cell membranes, loose stroma), optional opening (``open_um``), objects
+       < ``speck_mm2`` dropped;
+    4. holes < ``hole_area_mm2`` filled (fat cells), larger ones stay background, also inside the tissue;
+    5. dark artifacts (marker crosses, ink, burnt or folded tissue): mean OD >= ``dark_od`` and colourless
+       (OD chroma <= ``dark_chroma``), >= ``dark_min_mm2``, widened by ``dark_margin_um``, cut out;
+    6. fragments: pieces < ``keep_frac`` of the largest or < ``min_area_mm2`` dropped;
+    7. unstained pieces (dirt on the glass, the coverslip's edge): a piece whose stained pixels (OD >= ``od_high``)
+       are colourless, median OD chroma < ``grey_chroma`` (H&E tissue, fat included, is about 0.7 to 1.2), is
+       dropped as an artifact.
+
+    Returns ``{"tissue": mask, "dark": mask, "grey": mask, "info": {...}}`` (masks of the image's shape; ``tissue``
+    already without the artifacts).
+    """
+    _check_rgb(img)
+    p = {**TDPP_DEFAULTS, **params}
+    unknown = set(params) - set(TDPP_DEFAULTS)
+    if unknown:
+        raise TypeError(f"td++: unknown parameters {sorted(unknown)}")
+    px_area = (mpp / 1000.0) ** 2                                  # mm^2 per pixel
+    n_px = lambda mm2: max(1, round(mm2 / px_area))
+    od = _od(img, max(8, round(p["bg_block_um"] / mpp)))
+    odmax, odmean = od.max(2), od.mean(2)
+    from skimage.filters import apply_hysteresis_threshold
+    tissue = apply_hysteresis_threshold(odmax, p["od_low"], p["od_high"])
+    r = round(p["open_um"] / mpp)
+    if r >= 1:
+        tissue = skm.binary_opening(tissue, skm.disk(r))
+    r = round(p["close_um"] / mpp)
+    if r >= 1:
+        tissue = skm.binary_closing(tissue, skm.disk(r))
+    tissue = skm.remove_small_objects(tissue, min_size=n_px(p["speck_mm2"]))
+    tissue = skm.remove_small_holes(tissue, area_threshold=n_px(p["hole_area_mm2"]))
+    chroma = (od.max(2) - od.min(2)) / (odmean + 1e-3)
+    dark = (odmean >= p["dark_od"]) & (chroma <= p["dark_chroma"])
+    dark = skm.remove_small_objects(dark, min_size=n_px(p["dark_min_mm2"]))
+    m = round(p["dark_margin_um"] / mpp)
+    if m >= 1 and dark.any():
+        dark = skm.binary_dilation(dark, skm.disk(m))
+    before = int(tissue.sum())
+    tissue = skm.remove_small_objects(tissue & ~dark, min_size=n_px(p["speck_mm2"]))
+    tissue, n_drop = _keep_pieces(tissue, n_px(p["min_area_mm2"]), p["keep_frac"])
+    grey = np.zeros_like(tissue)
+    lab, _ = ndimage.label(tissue)
+    for k, sl in enumerate(ndimage.find_objects(lab), 1):
+        piece = lab[sl] == k
+        stained = piece & (odmax[sl] >= p["od_high"])
+        sel = stained if stained.sum() >= 20 else piece
+        if np.median(chroma[sl][sel]) < p["grey_chroma"]:
+            grey[sl] |= piece
+    tissue &= ~grey
+    info = {"method": "td++", "params": p, "work_mpp": float(mpp),
+            "tissue_mm2_before_artifacts": round(before * px_area, 4),
+            "dark_mm2": round(float(dark.sum()) * px_area, 4), "grey_mm2": round(float(grey.sum()) * px_area, 4),
+            "fragments_dropped": n_drop, "tissue_mm2": round(float(tissue.sum()) * px_area, 4)}
+    return {"tissue": tissue, "dark": dark, "grey": grey, "info": info}
+
+
+def tdpp_foreground(img: np.ndarray, mpp: float = 8.0, **params) -> DetectorResult:
+    """:func:`tdpp_masks` as a detector (mask of tissue without dark artifacts; no blur check, which needs the
+    pyramid)."""
+    params = {k: v for k, v in params.items() if k != "blur"}
+    return tdpp_masks(img, mpp, blur=False, **params)["tissue"], None
+
+
+def blur_blocks(raster, tissue: np.ndarray, sx: float, sy: float, *, blur_mpp: float = 2.0,
+                block_um: float = 500.0, rel: float = 0.2, min_tissue: float = 0.5) -> tuple[np.ndarray, dict]:
+    """Out-of-focus blocks of the tissue: the pyramid level closest to ``blur_mpp`` is read block by block (blocks
+    of ``block_um``) where the work-level ``tissue`` mask covers at least ``min_tissue`` of the block; the variance
+    of the grey-level Laplacian over the tissue pixels is compared with the median over all judged blocks; blocks
+    below ``rel`` x that median are blurred. ``sx, sy``: level-0 pixels per work-level pixel. Returns (blur mask
+    at the work level, info)."""
+    mpp0 = float(raster.get_mpp_for_level(0))
+    k = min(range(raster.nlevels), key=lambda lv: abs(np.log(raster.get_mpp_for_level(lv) / blur_mpp)))
+    mpp_k = float(raster.get_mpp_for_level(k))
+    wk, hk = raster.shape(k).width, raster.shape(k).height
+    w0 = raster.shape(0).width
+    fk = (w0 / wk)                                  # level-0 pixels per level-k pixel
+    bw = max(2, round(block_um / (sx * mpp0)))  # block size in work pixels
+    h, w = tissue.shape
+    blocks, scores = [], []
+    for y in range(0, h, bw):
+        for x in range(0, w, bw):
+            t = tissue[y:y + bw, x:x + bw]
+            if t.mean() < min_tissue:
+                continue
+            x0, y0 = int(x * sx / fk), int(y * sy / fk)
+            x1, y1 = min(wk, int((x + t.shape[1]) * sx / fk)), min(hk, int((y + t.shape[0]) * sy / fk))
+            if x1 - x0 < 8 or y1 - y0 < 8:
+                continue
+            reg = np.asarray(raster.get_region_px(x0, y0, x1 - x0, y1 - y0, level=k))[..., :3]
+            grey = reg.astype(np.float32).mean(2)
+            lap = cv2.Laplacian(grey, cv2.CV_32F, ksize=3)
+            tm = cv2.resize(t.astype(np.uint8), (lap.shape[1], lap.shape[0]), interpolation=cv2.INTER_NEAREST) > 0
+            if tm.sum() < 16:
+                continue
+            blocks.append((y, x, t.shape))
+            scores.append(float(lap[tm].var()))
+    blur = np.zeros_like(tissue, dtype=bool)
+    med = float(np.median(scores)) if scores else 0.0
+    n = 0
+    for (y, x, shp), v in zip(blocks, scores):
+        if med > 0 and v < rel * med:
+            blur[y:y + shp[0], x:x + shp[1]] = tissue[y:y + shp[0], x:x + shp[1]]
+            n += 1
+    return blur, {"blur_level": int(k), "blur_mpp": mpp_k, "blocks_judged": len(scores), "blocks_blurred": n,
+                  "laplacian_var_median": round(med, 3)}
+
+
 METHODS: dict[str, Callable[..., DetectorResult]] = {
     "fast-he": he_fast_foreground,
     "simple-he": he_simple_foreground,
     "simple": simple_foreground,
     "fesi": fesi_foreground,
     "htk": htk_foreground,
+    "td++": tdpp_foreground,
 }
 
 
@@ -413,8 +601,8 @@ def mask_to_polygons(mask: np.ndarray, sx: float = 1.0, sy: float = 1.0, *,
 
 
 def tissue_regions(raster, *, method: str = "simple-he", work_mpp: float = 8.0,
-                   tolerance_um: float = 10.0, min_area_mm2: float = 0.25,
-                   hole_area_mm2: float = 0.1, **detector_kwargs) -> dict:
+                   tolerance_um: float = 10.0, min_area_mm2: float | None = None,
+                   hole_area_mm2: float | None = None, **detector_kwargs) -> dict:
     """Tissue pieces of an imported pyramid: an outline polygon and a
     bounding box per piece, in level-0 pixel coordinates.
 
@@ -424,10 +612,18 @@ def tissue_regions(raster, *, method: str = "simple-he", work_mpp: float = 8.0,
     below ``hole_area_mm2`` are filled, pieces below ``min_area_mm2`` dropped,
     the outlines simplified with ``tolerance_um`` (Douglas-Peucker).
 
+    ``method="td++"`` (:func:`tdpp_masks`) takes its parameters as keyword
+    arguments (``TDPP_DEFAULTS``; ``min_area_mm2`` and ``hole_area_mm2``
+    default to td++'s 0.25 and 0.02 mm^2 instead of 0.25 and 0.1), adds the
+    out-of-focus check on the pyramid (:func:`blur_blocks`, unless
+    ``blur=False``) and returns the removed artifacts too (dark, unstained "grey" pieces, blurred blocks).
+
     Returns:
         ``{"pieces": [{"outline": Polygon, "bbox": Polygon, "area_um2": float}],
-        "info": {...}}``, pieces sorted by decreasing area; ``info`` has the
-        working level and resolution, the threshold and the parameters.
+        "artifacts": [{"kind": "dark" | "grey" | "blur", "polygon": Polygon, "area_um2": float}],
+        "info": {...}}``, pieces sorted by decreasing area (``artifacts`` empty
+        except for td++); ``info`` has the working level and resolution, the
+        threshold and the parameters.
     """
     mpp0 = float(raster.get_mpp_for_level(0))
     levels = range(raster.nlevels)
@@ -439,11 +635,34 @@ def tissue_regions(raster, *, method: str = "simple-he", work_mpp: float = 8.0,
 
     img = np.asarray(raster.get_plane(k))[..., :3]
     kwargs = dict(detector_kwargs)
-    if method == "simple-he":
-        kwargs.setdefault("fill_holes", False)
-    mask, th = detect_foreground(img, method=method, **kwargs)
-
     um2 = lambda mm2: mm2 * 1e6 / (mpp0 * mpp0)       # mm^2 -> level-0 px^2
+    artifacts, extra = [], {}
+    if method == "td++":
+        min_area_mm2 = TDPP_DEFAULTS["min_area_mm2"] if min_area_mm2 is None else min_area_mm2
+        hole_area_mm2 = TDPP_DEFAULTS["hole_area_mm2"] if hole_area_mm2 is None else hole_area_mm2
+        res = tdpp_masks(img, mpp_k, min_area_mm2=min_area_mm2, hole_area_mm2=hole_area_mm2, **kwargs)
+        p = res["info"]["params"]
+        mask, th, extra = res["tissue"], None, dict(res["info"])
+        blur = np.zeros_like(mask)
+        if p["blur"] and mask.any():
+            blur, binfo = blur_blocks(raster, mask, sx, sy, blur_mpp=p["blur_mpp"], block_um=p["blur_block_um"],
+                                      rel=p["blur_rel"], min_tissue=p["blur_min_tissue"])
+            extra.update(binfo)
+            px_area = (mpp_k / 1000.0) ** 2
+            extra["blur_mm2"] = round(float(blur.sum()) * px_area, 4)
+            mask, n2 = _keep_pieces(mask & ~blur, max(1, round(min_area_mm2 / px_area)), p["keep_frac"])
+            extra["fragments_dropped"] += n2
+            extra["tissue_mm2"] = round(float(mask.sum()) * px_area, 4)
+        for kind, m in (("dark", res["dark"]), ("grey", res["grey"]), ("blur", blur)):
+            for q in mask_to_polygons(m, sx, sy, tolerance=tolerance_um / mpp0):
+                artifacts.append({"kind": kind, "polygon": q, "area_um2": float(q.area * mpp0 * mpp0)})
+    else:
+        min_area_mm2 = 0.25 if min_area_mm2 is None else min_area_mm2
+        hole_area_mm2 = 0.1 if hole_area_mm2 is None else hole_area_mm2
+        if method == "simple-he":
+            kwargs.setdefault("fill_holes", False)
+        mask, th = detect_foreground(img, method=method, **kwargs)
+
     polys = mask_to_polygons(mask, sx, sy, min_area=um2(min_area_mm2),
                              hole_area=um2(hole_area_mm2),
                              tolerance=tolerance_um / mpp0)
@@ -455,5 +674,5 @@ def tissue_regions(raster, *, method: str = "simple-he", work_mpp: float = 8.0,
     info = {"method": method, "threshold": None if th is None else float(th),
             "work_level": int(k), "work_mpp": mpp_k, "mask_size": [int(wk), int(hk)],
             "tolerance_um": tolerance_um, "min_area_mm2": min_area_mm2,
-            "hole_area_mm2": hole_area_mm2}
-    return {"pieces": pieces, "info": info}
+            "hole_area_mm2": hole_area_mm2, **{k: v for k, v in extra.items() if k not in ("method", "work_mpp")}}
+    return {"pieces": pieces, "artifacts": artifacts, "info": info}

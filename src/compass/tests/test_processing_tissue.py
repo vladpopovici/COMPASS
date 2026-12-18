@@ -149,3 +149,97 @@ def test_tissue_regions_on_pyramid(slide):
     assert piece["bbox"].equals(__import__("shapely").box(x0, y0, x1, y1))
     # a high minimum area removes everything
     assert tissue_regions(_Raster(img), work_mpp=4.0, min_area_mm2=10.0)["pieces"] == []
+
+
+# ---- td++ ----------------------------------------------------------------------------------------------------------
+@pytest.fixture(scope="module")
+def tdpp_slide():
+    """8 um/px: lighting falling from 250 to 228 across, dust, a tissue disc with fat-cell holes (40 um) and a lumen
+    (400 um), a small detached fragment, a dark grey '+' mark."""
+    rng = np.random.default_rng(1)
+    h, w = 260, 400
+    light = np.linspace(250, 228, w)[None, :, None] * np.ones((h, 1, 3))
+    img = light + rng.normal(0, 1.5, (h, w, 3))
+    yy, xx = np.mgrid[:h, :w]
+    disc = ((yy - 130) / 100) ** 2 + ((xx - 150) / 110) ** 2 < 1
+    lumen = ((yy - 130) / 25) ** 2 + ((xx - 120) / 25) ** 2 < 1
+    fat = np.zeros((h, w), bool)
+    for cy, cx in [(90, 180), (170, 200), (120, 220)]:
+        fat |= (yy - cy) ** 2 + (xx - cx) ** 2 < 2.5 ** 2
+    tissue = disc & ~lumen & ~fat
+    tex = rng.integers(0, 40, (h, w))
+    stain = np.stack([200 - tex, 110 + tex // 2, 175 - tex // 3], -1).astype(float)
+    img[tissue] = stain[tissue] * light[tissue] / 250
+    frag = (yy - 40) ** 2 + (xx - 330) ** 2 < 4 ** 2                   # ~0.003 mm^2, far away
+    img[frag] = stain[frag]
+    plus = (((abs(yy - 200) < 3) & (abs(xx - 340) < 15)) | ((abs(xx - 340) < 3) & (abs(yy - 200) < 15)))
+    img[plus] = 25
+    smear = (xx < 30) & (abs(yy - 60) < 25)                            # grey dirt at the edge (coverslip), ~0.1 mm^2
+    img[smear] = (light[smear] * 0.6 + rng.normal(0, 3, (int(smear.sum()), 3)))
+    for _ in range(30):                                                # dust specks of 1 pixel
+        img[rng.integers(0, h), rng.integers(260, w)] = 150
+    return np.clip(img, 0, 255).astype(np.uint8), {"disc": disc, "lumen": lumen, "fat": fat, "frag": frag,
+                                                   "plus": plus, "smear": smear}
+
+
+def test_tdpp_masks(tdpp_slide):
+    from compass.processing.tissue import TDPP_DEFAULTS, tdpp_masks
+    img, t = tdpp_slide
+    r = tdpp_masks(img, 8.0)
+    m, dark = r["tissue"], r["dark"]
+    expected = t["disc"] & ~t["lumen"]                                 # fat cells filled, lumen kept as background
+    assert (m == expected).mean() > 0.98
+    assert m[t["fat"]].all() and not m[t["lumen"]][len(m[t["lumen"]]) // 2]
+    assert not m[t["frag"]].any() and not m[:, 266:].any()             # fragment, dust and "+" gone
+    assert dark[t["plus"]].mean() > 0.9 and not dark[t["disc"]].any()
+    info = r["info"]
+    assert info["dark_mm2"] > 0 and info["params"]["od_low"] == TDPP_DEFAULTS["od_low"]
+    assert info["tissue_mm2"] == pytest.approx(expected.sum() * 64e-6, rel=0.05)
+    with pytest.raises(TypeError, match="unknown"):
+        tdpp_masks(img, 8.0, od_lo=0.1)
+    # the grey smear is large enough to be kept as a piece, but it is unstained: an artifact
+    big = tdpp_masks(img, 8.0, min_area_mm2=0.01)
+    assert big["grey"][t["smear"]].mean() > 0.9 and not big["tissue"][t["smear"]].any()
+    assert big["info"]["grey_mm2"] > 0 and not big["grey"][t["disc"]].any()
+    # the fragment survives a lax fragment rule
+    lax = tdpp_masks(img, 8.0, keep_frac=0.0, min_area_mm2=0.001, speck_mm2=0.001)["tissue"]
+    assert lax[t["frag"]].mean() > 0.5
+
+
+def test_tdpp_through_detect_foreground(tdpp_slide):
+    img, t = tdpp_slide
+    mask, th = detect_foreground(img, method="td++", mpp=8.0)
+    assert th is None and ((mask == (t["disc"] & ~t["lumen"])).mean() > 0.98)
+
+
+class _RegionRaster(_Raster):
+    def get_region_px(self, x0, y0, width, height, level=0):
+        return self.imgs[level][y0:y0 + height, x0:x0 + width]
+
+
+def test_tdpp_tissue_regions_with_blur():
+    """Level 0 at 2 um/px: a sharp textured slab, its right third blurred; td++ keeps the sharp part, reports the
+    blurred one as an artifact."""
+    from compass.processing.tissue import tissue_regions
+    rng = np.random.default_rng(2)
+    h, w = 1200, 1600
+    img = np.full((h, w, 3), 245, np.uint8)
+    slab = np.zeros((h, w), bool)
+    slab[200:1000, 200:1400] = True
+    tex = rng.integers(0, 90, (h, w))
+    stain = np.stack([225 - tex // 3, 90 + tex, 200 - tex // 3], -1).clip(0, 255).astype(np.uint8)   # pink, H&E-like
+    img[slab] = stain[slab]
+    import cv2
+    blurred = cv2.GaussianBlur(img, (0, 0), 6)
+    img[:, 1000:] = blurred[:, 1000:]
+    r = tissue_regions(_RegionRaster(img, nlevels=3, mpp0=2.0), method="td++", work_mpp=8.0, tolerance_um=4.0,
+                       blur_mpp=2.0, blur_block_um=200.0)
+    assert len(r["pieces"]) == 1 and r["info"]["blocks_blurred"] > 0
+    x0, y0, x1, y1 = r["pieces"][0]["outline"].bounds
+    assert x0 == pytest.approx(200, abs=40)
+    sharp = r["pieces"][0]["outline"].intersection(__import__("shapely").box(0, 0, 1000, 1200)).area
+    assert r["pieces"][0]["outline"].area < 1.1 * sharp                   # the blurred third is cut (a rim may stay)
+    kinds = {a["kind"] for a in r["artifacts"]}
+    assert kinds == {"blur"} and r["info"]["blur_mm2"] > 0
+    off = tissue_regions(_RegionRaster(img, nlevels=3, mpp0=2.0), method="td++", work_mpp=8.0, blur=False)
+    assert off["pieces"][0]["outline"].bounds[2] > 1300 and off["artifacts"] == []

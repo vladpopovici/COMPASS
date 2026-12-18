@@ -66,7 +66,7 @@ except pinch); overview thumbnail in `viewer/inset.py`; app keys
 input, send real X events (XTEST via
 `uv run --extra viewer --with python-xlib ...`); `QTest.keyClick` skips
 window shortcuts and focus, so its results are misleading here.
-`processing/` has `tissue.py` (`detect_foreground`, five methods, +
+`processing/` has `tissue.py` (`detect_foreground`, six methods incl. td++ (`tdpp_masks`: local-background OD, holes, fragments, dark and blur artifacts), +
 `foreground_bbox`; used by `src/tools/wsi_import.py --crop=detect`) and
 `stain.py` (`rgb2he`; Macenko and Reinhard normalisation rewritten from the papers, with stain
 statistics estimated separately from their application so they can be pooled per slide or dataset;

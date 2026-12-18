@@ -50,24 +50,25 @@ class AnnotationPanel(QtWidgets.QDockWidget):
             if src is None:
                 src = QtWidgets.QTreeWidgetItem(self._tree, [g.source])
                 src.setFlags(src.flags() | flag_auto | QtCore.Qt.ItemFlag.ItemIsUserCheckable)
-                src.setCheckState(0, QtCore.Qt.CheckState.Checked)
+                src.setCheckState(0, QtCore.Qt.CheckState.Unchecked)
                 by_source[g.source] = src
             lay = by_layer.get((g.source, g.layer))
             if lay is None:
                 lay = QtWidgets.QTreeWidgetItem(src, [g.layer])
                 lay.setFlags(lay.flags() | flag_auto | QtCore.Qt.ItemFlag.ItemIsUserCheckable)
-                lay.setCheckState(0, QtCore.Qt.CheckState.Checked)
+                lay.setCheckState(0, QtCore.Qt.CheckState.Unchecked)
                 by_layer[(g.source, g.layer)] = lay
             leaf = QtWidgets.QTreeWidgetItem(lay, [g.label])
             leaf.setFlags((leaf.flags() | QtCore.Qt.ItemFlag.ItemIsUserCheckable)
                           & ~flag_auto)
-            leaf.setCheckState(0, QtCore.Qt.CheckState.Checked)
+            leaf.setCheckState(0, QtCore.Qt.CheckState.Unchecked)
             leaf.setIcon(0, _swatch(g.color))
             leaf.setData(0, _UID_ROLE, g.uid)
             self._leaves[g.uid] = leaf
         self._tree.expandAll()
         self._tree.itemChanged.connect(self._on_item_changed)
         state.events.visible_groups.connect(self._sync_from_state)
+        self._sync_from_state()  # the boxes start as the state says (none ticked by default)
 
     def _on_item_changed(self, *_) -> None:
         if self._busy:

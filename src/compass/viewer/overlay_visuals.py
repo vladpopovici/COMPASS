@@ -37,13 +37,15 @@ class AnnotationOverlay:
         canvas: the slide canvas (its ``view.scene`` is the parent).
         overlay: loaded groups.
         state: viewer state; ``visible_groups`` selects what is shown. It is
-            set to all groups on construction.
+            set on construction: no group, or all of them with ``show=True``.
         line_width: outline width, screen pixels.
         marker_size: point marker diameter, screen pixels.
+        show: start with every group shown (default: none; tick them in the
+            panel).
     """
 
     def __init__(self, canvas, overlay: Overlay, state: ViewerState | None = None,
-                 line_width: float = 2.0, marker_size: float = 9.0):
+                 line_width: float = 2.0, marker_size: float = 9.0, show: bool = False):
         self._canvas = canvas
         self._overlay = overlay
         self._state = state if state is not None else canvas.state
@@ -56,7 +58,8 @@ class AnnotationOverlay:
         self._fills: dict[int, object] = {}  # polygon meshes, built on first use
         for g in overlay.groups:
             self._visuals[g.uid] = self._make_visuals(g, line_width, marker_size)
-        self._state.visible_groups = frozenset(g.uid for g in overlay.groups)
+        self._state.visible_groups = (frozenset(g.uid for g in overlay.groups) if show
+                                      else frozenset())
         self._state.events.visible_groups.connect(self._apply)
         # the constructor argument is the initial value of the shared setting
         self._state.annot_width = min(max(float(line_width), ANNOT_WIDTH_MIN),

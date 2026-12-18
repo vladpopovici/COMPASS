@@ -97,6 +97,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--annot", type=Path, action="append", default=[], metavar="FILE",
                         help="annotation store (.ann.sqlite) to draw over the slide; "
                              "repeat for several")
+    parser.add_argument("--show-annot", action="store_true",
+                        help="start with every annotation group shown "
+                             "(default: none; tick them in the Annotations panel)")
     parser.add_argument("--colors", type=Path, metavar="TOML",
                         help="group colours: a [colors] table or [[group]] entries "
                              "with name and color (a vocabulary file works)")
@@ -139,8 +142,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"warning: {w}", file=sys.stderr)
         if not overlay.groups:
             print("warning: the annotation stores hold no objects", file=sys.stderr)
-    elif args.colors:
-        parser.error("--colors needs at least one --annot")
+    elif args.colors or args.show_annot:
+        parser.error("--colors and --show-annot need at least one --annot")
 
     raster = ZarrRaster(args.slide)
     canvas = SlideCanvas(raster,
@@ -171,7 +174,8 @@ def main(argv: list[str] | None = None) -> int:
     if overlay is not None and overlay.groups:
         from .overlay_panel import AnnotationPanel
         from .overlay_visuals import AnnotationOverlay
-        annot = AnnotationOverlay(canvas, overlay, line_width=canvas.state.annot_width)
+        annot = AnnotationOverlay(canvas, overlay, line_width=canvas.state.annot_width,
+                                  show=args.show_annot)
         panel = AnnotationPanel(overlay, canvas.state, win)
         win.addDockWidget(QtCore.Qt.DockWidgetArea.RightDockWidgetArea, panel)
 

@@ -49,6 +49,7 @@ uv run python -m compass.viewer slide.zarr
 | `--workers N` | 2 | Background tile-reader threads |
 | `--annot FILE` | none | Annotation store (`.ann.sqlite`) drawn over the slide; repeat for several. See [Annotations](#annotations) |
 | `--colors TOML` | palette | Group colours for the overlay |
+| `--show-annot` | off | Start with every annotation group shown; by default none is, and you tick them in the panel |
 | `--annot-width PX` | saved, else 2 | Outline width in screen pixels (0.5–12); overrides the saved setting |
 | `--no-settings` | off | Ignore and do not save the display settings |
 | `-v` | off | Debug logging to stderr |
@@ -172,7 +173,8 @@ must be in the coordinate system of the pyramid (the importers in
 
 The **Annotations** panel on the right lists store → layer → group with a
 colour swatch and the object count; a check box shows or hides a group, and
-ticking a store or layer ticks all of its groups. `a` hides or shows the
+ticking a store or layer ticks all of its groups. At start no group is ticked
+(`--show-annot` ticks them all). `a` hides or shows the
 overlay and the panel together.
 
 **Colours.** A group name has one colour across all loaded stores. Without
