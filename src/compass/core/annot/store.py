@@ -112,6 +112,7 @@ class AnnotationStore:
             raise ValueError(f"mode must be 'r', 'r+' or 'w', got {mode!r}")
         self._mode = mode
         self._tx_depth = 0
+        self._tx_failed = False
         memory = str(path) == ":memory:"
         self._path: Path | None = None if memory else Path(path)
 
@@ -228,27 +229,49 @@ class AnnotationStore:
     @contextmanager
     def batch(self) -> Iterator["AnnotationStore"]:
         """Group several writes into one transaction: all are kept, or (on
-        an exception) none."""
+        an exception, or when a write inside it failed, even if its
+        exception was caught) none."""
         with self._tx():
             yield self
 
     @contextmanager
     def _tx(self) -> Iterator[None]:
-        """Nestable transaction (SQLite savepoints)."""
+        """Nestable transaction: one SQLite savepoint for the outermost call;
+        nested calls join it.
+
+        Not a savepoint per level: SQLite keeps an undo journal of every page
+        a nested savepoint changes, and with ``temp_store = MEMORY`` each
+        write in it then takes time in proportion to what the transaction
+        already holds (writing 300,000 polygons as six ``add_objects`` in one
+        ``batch()``: 0.6 s for the first 50,000, 30 s for the sixth; joined,
+        0.6 s each). The price: a nested write can't be undone alone, so a
+        failure inside a transaction rolls back all of it when the outermost
+        call ends, also if the caller caught the exception."""
         self._require_writable()
-        name = f"sp{self._tx_depth}"
-        self._conn.execute(f"SAVEPOINT {name}")
-        self._tx_depth += 1
+        if self._tx_depth > 0:
+            self._tx_depth += 1
+            try:
+                yield
+            except BaseException:
+                self._tx_failed = True
+                raise
+            finally:
+                self._tx_depth -= 1
+            return
+        self._conn.execute("SAVEPOINT sp0")
+        self._tx_depth, self._tx_failed = 1, False
         try:
             yield
+            if self._tx_failed:
+                raise RuntimeError("a write inside this transaction failed; none of it was kept")
         except BaseException:
-            self._tx_depth -= 1
-            self._conn.execute(f"ROLLBACK TO {name}")
-            self._conn.execute(f"RELEASE {name}")
+            self._tx_depth = 0
+            self._conn.execute("ROLLBACK TO sp0")
+            self._conn.execute("RELEASE sp0")
             raise
         else:
-            self._tx_depth -= 1
-            self._conn.execute(f"RELEASE {name}")
+            self._tx_depth = 0
+            self._conn.execute("RELEASE sp0")
 
     def _require_writable(self) -> None:
         if not self.writable:

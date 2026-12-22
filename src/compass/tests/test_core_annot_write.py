@@ -166,6 +166,37 @@ def test_batch_is_atomic(store):
     assert len(store) == 10
 
 
+def test_batch_failure_inside_rolls_back_all(store):
+    """A write that fails inside a batch undoes the whole batch, even when the
+    caller catches its exception (nested writes join the batch's transaction)."""
+    store.add_objects(_cells(3), layer="L")
+    with pytest.raises(RuntimeError, match="none of it was kept"):
+        with store.batch():
+            store.add_objects(_cells(5), layer="L")
+            with pytest.raises(ValueError):
+                store.add_objects(_cells(2), layer=999)      # no such layer id
+    assert len(store) == 3
+    with store.batch():                                     # the store is usable again
+        store.add_objects(_cells(4), layer="L")
+    assert len(store) == 7
+
+
+def test_batch_opens_one_savepoint(store):
+    """Writes inside a batch join one transaction: nested savepoints made each
+    insert cost time in proportion to the rows the batch already held."""
+    stmts = []
+    store._conn.set_trace_callback(stmts.append)
+    try:
+        with store.batch():
+            for k in range(4):
+                store.add_objects(_cells(50, seed=k), layer="L", group=f"g{k % 2}")
+            store.translate(1.0, 2.0)
+    finally:
+        store._conn.set_trace_callback(None)
+    assert sum(s.lstrip().upper().startswith("SAVEPOINT") for s in stmts) == 1
+    assert len(store) == 200
+
+
 def test_rename(store):
     store.add_objects([Point((0, 0))], layer="A", group="g")
     store.rename_layer("A", "AA")

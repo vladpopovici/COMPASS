@@ -212,8 +212,12 @@ with AnnotationStore("demo.ann.sqlite", mode="w") as store:
 - **Returns** the new ids, assigned in order. Instances get their `id` set.
 
 `store.batch()` makes the writes inside it a single transaction — all
-kept, or none if an exception escapes. Every write method is atomic on its
-own; `batch()` matters for speed when there are many small writes.
+kept, or none if an exception escapes or a write inside it failed (even if
+the caller caught that write's exception: a nested write can't be undone
+alone). Every write method is atomic on its own; `batch()` matters for speed
+when there are many small writes. Writes inside a batch join its transaction
+(one SQLite savepoint, not one per call), so a batch stays as fast per object
+however much it holds.
 
 Metadata: `store.name`, `store.mpp` and `store.image_shape` (an
 `ImageShape`) are properties with setters; `set_meta(**kw)` writes any
