@@ -25,6 +25,8 @@ from pydantic import ConfigDict, Field
 
 #: annotation line width limits (screen pixels) and the step of the keys
 ANNOT_WIDTH_MIN, ANNOT_WIDTH_MAX, ANNOT_WIDTH_STEP = 0.5, 12.0, 0.5
+#: annotation groups with more objects than this are not loaded (--max-objects)
+DEFAULT_MAX_OBJECTS = 200_000
 #: image opacity step of the keys (range is 0..1)
 IMAGE_OPACITY_STEP = 0.1
 

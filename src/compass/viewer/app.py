@@ -23,6 +23,8 @@ import logging
 import sys
 from pathlib import Path
 
+from .state import DEFAULT_MAX_OBJECTS
+
 #: main-window shortcuts (the canvas' own keys live in navigation.CANVAS_KEYS)
 APP_KEYS: list[tuple[str, str]] = [
     ("q, Ctrl+Q", "quit"),
@@ -80,7 +82,15 @@ def help_html() -> str:
     return f"<table>{body}</table>"
 
 
-def main(argv: list[str] | None = None) -> int:
+def positive_int(text: str) -> int:
+    """argparse type: an integer >= 1."""
+    n = int(text)
+    if n < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, got {n}")
+    return n
+
+
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="compass.viewer",
         description="COMPASS whole-slide viewer")
@@ -106,11 +116,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--annot-width", type=float, default=None, metavar="PX",
                         help="annotation outline width in screen pixels "
                              "(default: the saved setting, else 2)")
+    parser.add_argument("--max-objects", type=positive_int, default=DEFAULT_MAX_OBJECTS,
+                        metavar="N",
+                        help="do not load annotation groups with more than N objects "
+                             "(default: %(default)s); each group is loaded whole, so "
+                             "a high limit costs memory and start-up time")
     parser.add_argument("--no-settings", action="store_true",
                         help="ignore and do not save the display settings "
                              "(annotation width, image opacity, background)")
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="log tile traffic to stderr")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
     args = parser.parse_args(argv)
 
     logging.basicConfig(
@@ -135,13 +155,13 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(f"annotation store not found: {', '.join(missing)}")
         try:
             colors = read_colors(args.colors) if args.colors else None
-            overlay = load_overlay(args.annot, colors)
+            overlay = load_overlay(args.annot, colors, max_objects=args.max_objects)
         except (OSError, ValueError) as e:
             parser.error(str(e))
         for w in overlay.warnings:
             print(f"warning: {w}", file=sys.stderr)
         if not overlay.groups:
-            print("warning: the annotation stores hold no objects", file=sys.stderr)
+            print("warning: no annotation group to show", file=sys.stderr)
     elif args.colors or args.show_annot:
         parser.error("--colors and --show-annot need at least one --annot")
 

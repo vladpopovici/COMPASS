@@ -19,7 +19,8 @@ consume these objects are in :mod:`compass.viewer.overlay_visuals` and
 
 The whole group is loaded into memory, which suits QC of region/landmark
 annotations (hundreds to a few thousand objects per slide). A group above
-``max_objects`` is skipped with a warning rather than freezing the viewer;
+``max_objects`` (``--max-objects``) is skipped with a warning rather than
+freezing the viewer;
 dense cell-level layers will need the viewport-queried, level-of-detail
 overlay of docs/architecture.md section 7, step 4.
 """
@@ -35,6 +36,7 @@ import numpy as np
 import shapely
 
 from ..core.annot import AnnotationStore
+from .state import DEFAULT_MAX_OBJECTS
 
 log = logging.getLogger(__name__)
 
@@ -46,9 +48,6 @@ DEFAULT_PALETTE: tuple[str, ...] = (
 )
 
 _HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
-
-#: groups with more objects than this are not loaded
-DEFAULT_MAX_OBJECTS = 200_000
 
 
 Rgba = tuple[float, float, float, float]
@@ -282,7 +281,7 @@ def load_store_groups(path: str | Path, *, first_uid: int = 0,
                 continue
             if ids.size > max_objects:
                 warns.append(f"{path.name}: group {row['name']!r} has {ids.size} objects "
-                             f"(> {max_objects}); not shown")
+                             f"(> {max_objects}); not shown (raise --max-objects to load it)")
                 continue
             gdf = store.get_objects(ids)
             seg, pts = geometry_arrays(gdf.geometry.to_numpy())

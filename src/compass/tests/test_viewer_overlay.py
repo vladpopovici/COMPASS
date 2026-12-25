@@ -138,7 +138,19 @@ def test_max_objects_skips_big_group_with_warning(two_stores):
     ov = load_overlay([a], max_objects=1)
     names = {g.name for g in ov.groups}
     assert "Pattern CT" not in names and "Pattern DE" in names
-    assert any("Pattern CT" in w and "not shown" in w for w in ov.warnings)
+    assert any("Pattern CT" in w and "not shown" in w and "--max-objects" in w
+               for w in ov.warnings)
+    assert {g.name for g in load_overlay([a], max_objects=2).groups} >= {"Pattern CT"}  # at the limit
+
+
+def test_max_objects_option():
+    from compass.viewer.app import build_parser
+    parse = build_parser().parse_args
+    assert parse(["s.zarr"]).max_objects == 200_000
+    assert parse(["s.zarr", "--max-objects", "1500000"]).max_objects == 1_500_000
+    for bad in ("0", "-5", "many"):
+        with pytest.raises(SystemExit):
+            parse(["s.zarr", "--max-objects", bad])
 
 
 def test_store_is_not_modified(two_stores):

@@ -51,6 +51,7 @@ uv run python -m compass.viewer slide.zarr
 | `--colors TOML` | palette | Group colours for the overlay |
 | `--show-annot` | off | Start with every annotation group shown; by default none is, and you tick them in the panel |
 | `--annot-width PX` | saved, else 2 | Outline width in screen pixels (0.5–12); overrides the saved setting |
+| `--max-objects N` | 200000 | Do not load annotation groups with more than N objects (a warning names each one skipped). See [Annotations](#annotations), *Scale* |
 | `--no-settings` | off | Ignore and do not save the display settings |
 | `-v` | off | Debug logging to stderr |
 
@@ -192,9 +193,11 @@ not listed get palette colours that avoid the listed ones.
 
 **Scale.** Groups are loaded whole into memory, which suits region and
 landmark annotations (hundreds to thousands of objects). A group with more
-than 200 000 objects is skipped with a warning on stderr; cell-level layers
-need the level-of-detail overlay described in
-[Limitations](#limitations-and-next-steps).
+than 200 000 objects is skipped with a warning on stderr. `--max-objects N`
+changes that limit, e.g. `--max-objects 1500000` to load a slide's nuclei;
+memory, start-up time and drawing time then grow with the number of objects.
+Showing cell-level layers smoothly needs the level-of-detail overlay described
+in [Limitations](#limitations-and-next-steps).
 
 # Display settings
 
