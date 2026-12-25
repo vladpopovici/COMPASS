@@ -190,6 +190,16 @@ class AnnotationStore:
             dst.close()
         return path
 
+    def compact(self) -> None:
+        """Return the space of deleted objects to the disk (SQLite VACUUM).
+        Deleting alone never makes the file smaller. Rewrites the whole file,
+        so it needs as much free disk space again; ids do not change."""
+        self._require_writable()
+        if self._tx_depth:
+            raise RuntimeError("compact() inside an open batch()")
+        self._conn.execute("VACUUM")
+        self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
     def close(self) -> None:
         self._conn.close()
 

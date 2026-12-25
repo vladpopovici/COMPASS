@@ -20,6 +20,9 @@ connector
 processing
     Domain algorithms: tissue detection, stain normalization, patch
     sampling, image registration, spatial-transcriptomics tools.
+annotool
+    The ``compass-annot`` command: remove, rename, copy and export annotation
+    sets, layers and groups of many slides; terminal browser.
 viewer
     vispy/Qt canvas, psygnal reactive state, analytical panels.
 legacy

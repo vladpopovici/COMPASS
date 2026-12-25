@@ -26,6 +26,10 @@ src/compass/
                 # normalization, patch sampling, image registration,
                 # spatial-transcriptomics (Visium) tools.
                 # numpy/geometry in, numpy/geometry out. Extra "processing".
+  annotool/     # compass-annot: manage annotation stores of many slides
+                # (ls/rm/rename/copy/export/trash, terminal browser).
+                # cli/stores/trash import the stdlib only; browser needs
+                # the extra "annotool" (textual). Guide: docs/annotool.md
   viewer/       # vispy/Qt canvas, psygnal reactive state, pyqtgraph
                 # + matplotlib/seaborn analytical panels.
   legacy/       # the original flat compass modules, unchanged, being

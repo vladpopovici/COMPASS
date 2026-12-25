@@ -403,6 +403,9 @@ An object can't join a group of another layer (`ValueError`, enforced by
 a schema trigger). Layers and groups: `add_layer`, `add_group`,
 `rename_layer`, `rename_group`, `remove_layer`, `remove_group`.
 
+Deleting does not make the file smaller; `compact()` returns the free space to the disk. To remove, rename, copy or export layers and
+groups over many files, use the `compass-annot` command ([`annotool.md`](annotool.md)).
+
 **Geometry and names**: `update_objects` takes a GeoDataFrame indexed by
 `object_id` with a geometry and optionally `type`, `name`, `circle_r`.
 Bounding boxes and the R-tree follow.
@@ -735,4 +738,5 @@ loop in `store.batch()` or collect the objects and call `add_objects` once.
 | `add_to_group(ids, group, layer=None)`, `remove_from_group(ids, group, layer=None)` | membership; the latter returns the number of objects deleted |
 | `set_scalar_data(ids, data, replace=False)`, `delete_scalar_data(ids, attributes=None)` | scalars |
 | `translate`, `scale`, `affine`, `resize`, `set_resolution`, `match_image` | transforms (see above) |
+| `compact()` | return the space of deleted objects to the disk |
 | `save_as(path, overwrite=True)`, `AnnotationStore.load_in_memory(path)` | copies |
