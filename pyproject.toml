@@ -54,6 +54,10 @@ viewer = [
 annotool = [
     "textual>=8.0",
 ]
+# Slides in an S3 bucket (s3://bucket/key) and the compass-s3 command.
+s3 = [
+    "obstore>=0.8",
+]
 # Everything the legacy modules (compass.legacy) still import; goes away as
 # the migration completes.
 legacy = [
@@ -76,11 +80,13 @@ dev = [
     "pandas-stubs>=2.3.3,<2.4.0",
     "tifffile>=2025.5.10",
     "pillow>=11.0",
+    "obstore>=0.8",
 ]
 
 [project.scripts]
 compass-map = "compass.connector.map_cli:main"
 compass-annot = "compass.annotool.cli:main"
+compass-s3 = "compass.connector.s3_cli:main"
 
 [build-system]
 requires = ["hatchling"]
