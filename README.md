@@ -15,6 +15,8 @@ Documentation
 * [`docs/index.md`](docs/index.md) — package layout, current API, and
   how to install/run/test the code in `src/compass/` (excluding
   `src/compass/legacy/`, the original flat modules being ported over).
+* [`docs/maps.md`](docs/maps.md) — object maps (segmentations as label
+  images): import, pixels by label, conversion to and from annotations.
 * [`docs/architecture.md`](docs/architecture.md) — the design decision
   log: what was decided, why, and what alternatives were rejected.
 

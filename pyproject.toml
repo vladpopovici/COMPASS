@@ -32,6 +32,7 @@ connector = [
     "hdf5plugin>=6.0.0,<7.0.0",
     "tifffile>=2025.5.10",  # zarr v3 support in aszarr() (ometiff2zarr)
     "imagecodecs>=2026.11.11",
+    "pillow>=11.0",  # BMP/PNG label images, palette indices kept (image2map)
 ]
 # Domain algorithms (compass.processing).
 processing = [
@@ -74,9 +75,11 @@ dev = [
     "ipywidgets>=8.1.8,<9.0.0",
     "pandas-stubs>=2.3.3,<2.4.0",
     "tifffile>=2025.5.10",
+    "pillow>=11.0",
 ]
 
 [project.scripts]
+compass-map = "compass.connector.map_cli:main"
 compass-annot = "compass.annotool.cli:main"
 
 [build-system]

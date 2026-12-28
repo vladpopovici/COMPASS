@@ -25,6 +25,8 @@ from .ingest import (TRANSFORM_TYPES, box_downsample, closest_level_for_mpp,
                      crop_scale_transform, import_record, ometiff2zarr,
                      plan_import, plan_levels, resolve_crop, wsi2zarr)
 
+from .mapimage import image2map, map2image
+
 __all__ = [
     "AsapTarget",
     "asap_to_store",
@@ -33,7 +35,9 @@ __all__ = [
     "box_downsample",
     "closest_level_for_mpp",
     "crop_scale_transform",
+    "image2map",
     "import_record",
+    "map2image",
     "plan_import",
     "build_omexml",
     "ometiff2zarr",

@@ -238,7 +238,8 @@ def create_level_array(root: zarr.Group, level: int,
                        shape: Sequence[int], dtype,
                        *,
                        chunk_size: int = 512,
-                       shard_factor: int = 8) -> zarr.Array:
+                       shard_factor: int = 8,
+                       fill_value: int = 255) -> zarr.Array:
     """Create the (empty) array of pyramid ``level`` in ``root``, with the
     chunking/sharding/codec of the canonical layout. ``shape`` is
     (height, width[, channels]); channels are never split across chunks.
@@ -246,6 +247,9 @@ def create_level_array(root: zarr.Group, level: int,
     Chunks are clipped to small levels; shards stay a whole multiple of
     them. Shared by :func:`write_pyramid` and the streaming writers in
     ``compass.connector``, so all of them produce the same layout.
+
+    ``fill_value`` is what blocks that were never written read as: 255 (white)
+    for images; label maps need 0 (background).
     """
     h, w = shape[0:2]
     extra = tuple(shape[2:])
@@ -257,7 +261,23 @@ def create_level_array(root: zarr.Group, level: int,
                              chunks=chunks,
                              shards=shards,
                              compressors=BloscCodec(cname="zstd", clevel=5, shuffle="bitshuffle"),
-                             fill_value=255)
+                             fill_value=fill_value)
+
+
+def box_downsample(block: np.ndarray, factor: int) -> np.ndarray:
+    """Downsample (h, w[, c]) by an integer ``factor`` with box averaging
+    (mean over ``factor x factor`` blocks), keeping the dtype (integers are
+    rounded). Trailing rows/columns that do not fill a whole box are
+    dropped, consistent with the floor rounding of the planned levels.
+    For images only: never average label maps."""
+    h, w = block.shape[0] // factor, block.shape[1] // factor
+    b = block[: h * factor, : w * factor]
+    b = b.reshape((h, factor, w, factor) + block.shape[2:])
+    acc = np.float64 if block.dtype.itemsize > 2 else np.float32
+    out = b.mean(axis=(1, 3), dtype=acc)
+    if np.issubdtype(block.dtype, np.integer):
+        out = np.rint(out)
+    return out.astype(block.dtype)
 
 
 def write_pyramid_attrs(root: zarr.Group, nlevels: int,

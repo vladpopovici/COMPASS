@@ -190,6 +190,25 @@ Revisit only if profiling shows a need for the alternative access pattern
 (bulk per-gene queries across all objects, which favors a
 CSR/CSC-materialized cache) — not needed until that's demonstrated.
 
+### Object maps (2026-12-28)
+
+**Decision**: a map (section 1) is a single-channel `uint8` pyramid of its own
+beside the slide, `<slide>.<name>.map.zarr`, 0 for background and 1 to 255 for
+regions, with the slide's level shapes and a label table in the attributes.
+It converts to and from annotation layers exactly, with code of our own in
+`core` (`maptrace.py`). Guide: [`maps.md`](maps.md).
+
+- **Not inside the slide's `.zarr`**: every new or edited map would change the
+  slide's own folder.
+- **Not rasterio/GDAL for the conversion**: about as fast and just as exact in
+  the comparison made, but some 118 MB of dependencies, and polygons would have
+  to be stitched where tiles meet. Tracing corners needs no stitching.
+- **Not `processing.mask_to_polygons`**: it loses regions one or two pixels
+  wide. It stays the tool for tissue outlines.
+- **Lower levels take every n-th pixel** rather than the majority: on a map of
+  nuclei, the area per label stayed within 1% at 1/32 with the former and fell
+  by about 36% with the latter.
+
 ### Legacy code mapping
 
 - `compass/annot_sqlite_storage.py`: keep, schema and query functions

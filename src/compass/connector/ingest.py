@@ -37,7 +37,8 @@ from typing import Callable
 import numpy as np
 import zarr
 
-from ..core.zarr_raster import FORMAT_VERSION, create_level_array, write_pyramid_attrs
+from ..core.zarr_raster import (FORMAT_VERSION, box_downsample, create_level_array,
+                                write_pyramid_attrs)
 
 logger = logging.getLogger(__name__)
 
@@ -285,21 +286,6 @@ def _fill_by_shards(arr: zarr.Array,
         for i in range(0, cw, shx):
             bw = min(shx, cw - i)
             arr[j: j + bh, i: i + bw] = read_block(i, j, bw, bh)
-
-
-def box_downsample(block: np.ndarray, factor: int) -> np.ndarray:
-    """Downsample (h, w[, c]) by an integer ``factor`` with box averaging
-    (mean over ``factor x factor`` blocks), keeping the dtype (integers are
-    rounded). Trailing rows/columns that do not fill a whole box are
-    dropped, consistent with :func:`plan_levels`' floor rounding."""
-    h, w = block.shape[0] // factor, block.shape[1] // factor
-    b = block[: h * factor, : w * factor]
-    b = b.reshape((h, factor, w, factor) + block.shape[2:])
-    acc = np.float64 if block.dtype.itemsize > 2 else np.float32
-    out = b.mean(axis=(1, 3), dtype=acc)
-    if np.issubdtype(block.dtype, np.integer):
-        out = np.rint(out)
-    return out.astype(block.dtype)
 
 
 ##-

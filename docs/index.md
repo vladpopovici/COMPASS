@@ -24,9 +24,9 @@ This document covers everything under `src/compass/` **except**
 are ported). It is the *what/how*: package layout, API, file formats and
 worked examples. The *why* behind each design choice — Zarr instead of
 HDF5, no browser/JS, OpenSlide confined to ingestion, no napari — is the
-decision log in [`architecture.md`](architecture.md). Two parts have their
-own guides: annotations in [`annotations.md`](annotations.md) and the
-viewer in [`viewer.md`](viewer.md).
+decision log in [`architecture.md`](architecture.md). Three parts have their
+own guides: annotations in [`annotations.md`](annotations.md), object maps in
+[`maps.md`](maps.md) and the viewer in [`viewer.md`](viewer.md).
 
 Unless marked otherwise, every example below was run against the code while
 writing this document; output blocks are real output. Examples that need
@@ -38,8 +38,8 @@ OpenGL, libvips or OpenSlide are marked as such.
 
 | Package | Purpose | Status |
 |---|---|---|
-| `compass.core` | `PyramidalRaster` protocol, Zarr raster backend, magnification math, annotations (object classes, vectorized transforms, SQLite/R-tree store with read and write, legacy API) | Ported, tested. Annotation guide: [`annotations.md`](annotations.md) |
-| `compass.connector` | WSI ingestion (OpenSlide → pyvips → Zarr), OME-TIFF export | Ported; ingestion tested against stand-ins (no libvips/OpenSlide needed) |
+| `compass.core` | `PyramidalRaster` protocol, Zarr raster backend, magnification math, annotations (object classes, vectorized transforms, SQLite/R-tree store with read and write, legacy API), object maps | Ported, tested. Guides: [`annotations.md`](annotations.md), [`maps.md`](maps.md) |
+| `compass.connector` | WSI ingestion (OpenSlide → pyvips → Zarr), OME-TIFF export, BMP/PNG label images, `compass-map` | Ported; ingestion tested against stand-ins (no libvips/OpenSlide needed) |
 | `compass.processing` | Domain algorithms (tissue detection, stain normalization, sampling, registration, Visium) | Empty stub |
 | `compass.viewer` | psygnal state, tile grid/cache/fetcher, vispy tile-streaming canvas, keyboard/mouse navigation, overview thumbnail, `python -m compass.viewer` | Steps 1–3 of the build order (architecture §7). No annotation overlays or analysis panels yet. Full guide: [`viewer.md`](viewer.md) |
 
@@ -331,7 +331,7 @@ crop.shape    # (296, 316, 3)
 ## `write_pyramid`
 
 Writes the Zarr layout from fully materialized per-level arrays — for maps
-(segmentations, masks), test fixtures and small images. Use
+(but see `write_label_map` for object maps), test fixtures and small images. Use
 `connector.wsi2zarr` / `connector.ometiff2zarr` for whole slides.
 
 ```python
@@ -376,8 +376,10 @@ levels), sharding and codec; channels are never split across chunks.
 `write_pyramid_attrs` writes the group and per-level attributes once all
 level arrays exist; `base_mpp` is the mean of `mpp_x` and `mpp_y`.
 
-Subsample nearest-neighbor (`[::2, ::2]`) for label maps, never
-interpolate.
+For label maps use `write_label_map` ([`maps.md`](maps.md)): it takes care of
+the levels (every n-th pixel, never interpolated) and of the fill value, which
+must be 0 for maps (`create_level_array(..., fill_value=0)`; the default, 255,
+is white in a slide but a label in a map).
 
 ## `rasterize_polygon`
 
@@ -426,6 +428,16 @@ with AnnotationStore("slide.ann.sqlite", mode="w") as store:
 with AnnotationStore("slide.ann.sqlite") as store:          # read-only
     gdf = store.get_objects_in_roi(store.get_layer_id("cells"), (0, 0, 2000, 2000))
 ```
+
+## Object maps: `compass.core.labelmap`
+
+Label images of a slide (0 background, 1 to 255 regions) as pyramids beside it,
+`<slide>.<name>.map.zarr`. Everything is in [`maps.md`](maps.md); in short:
+
+- `LabelMap`, `write_label_map`, `set_label_table`, `map_path`, `find_maps`
+- `read_region`, `set_region`, `set_region_zarr`: pixels by label
+- `trace_polygons`, `map_to_layer`, `layer_to_map`: to polygons and back, exactly
+- `image2map`, `map2image` in `compass.connector`: BMP and PNG files
 
 # `compass.connector`
 
