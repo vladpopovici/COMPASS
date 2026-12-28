@@ -23,17 +23,23 @@ Settings, first match wins:
 
 __author__ = "Vlad Popovici <popovici@bioxlab.org>"
 
+import asyncio
 import configparser
+import math
 import os
 import re
+import threading
 from collections import OrderedDict
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import timedelta
+from itertools import product
 from os import PathLike
 from pathlib import Path
 
 import zarr
 from zarr.abc.store import SuffixByteRequest
+from zarr.core.buffer import default_buffer_prototype
 from zarr.storage import WrapperStore
 
 # one slash is accepted as well: Path("s3://bucket/key") drops the other
@@ -137,6 +143,7 @@ class _IndexCachingStore(WrapperStore):
     def __init__(self, store):
         super().__init__(store)
         self._kept: OrderedDict = OrderedDict()
+        self._lock = threading.Lock()       # also filled by prefetch_shard_indexes
 
     async def get(self, key, prototype, byte_range=None):
         if isinstance(byte_range, SuffixByteRequest):
@@ -145,13 +152,15 @@ class _IndexCachingStore(WrapperStore):
             k = (key, None)
         else:
             return await self._store.get(key, prototype, byte_range)
-        if k in self._kept:
-            self._kept.move_to_end(k)
-            return self._kept[k]
+        with self._lock:
+            if k in self._kept:
+                self._kept.move_to_end(k)
+                return self._kept[k]
         value = await self._store.get(key, prototype, byte_range)
-        self._kept[k] = value
-        while len(self._kept) > self.MAX_ITEMS:
-            self._kept.popitem(last=False)
+        with self._lock:
+            self._kept[k] = value
+            while len(self._kept) > self.MAX_ITEMS:
+                self._kept.popitem(last=False)
         return value
 
 
@@ -176,3 +185,42 @@ def open_zarr_group(where: str | PathLike | S3Location) -> zarr.Group:
         raise ValueError(f"no such Zarr store: {loc}") from e
     except BaseError as e:
         raise OSError(f"cannot read {loc}: {type(e).__name__}: {str(e).strip().splitlines()[0]}") from e
+
+
+def prefetch_shard_indexes(arrays: Iterable[zarr.Array], *, stop: threading.Event | None = None,
+                           concurrency: int = 16) -> int:
+    """Read the shard indexes of remote arrays into memory, in the given order,
+    so that the first read from a shard takes one round trip instead of two.
+
+    Blocks until done; run it in a thread of its own next to other reads.
+    Setting ``stop`` ends it early. Local arrays are skipped. Returns the
+    number of indexes looked at.
+    """
+    todo = []
+    for arr in arrays:
+        if not isinstance(arr.store, _IndexCachingStore) or arr.shards is None:
+            continue
+        # offset and length (8 bytes each) per chunk, and a crc32c; an array with
+        # other index codecs would only miss the benefit
+        size = 16 * math.prod(s // c for s, c in zip(arr.shards, arr.chunks)) + 4
+        grid = product(*(range(-(-n // s)) for n, s in zip(arr.shape, arr.shards)))
+        todo += [(arr.store, f"{arr.path}/{arr.metadata.encode_chunk_key(at)}".lstrip("/"), size) for at in grid]
+    todo = todo[:_IndexCachingStore.MAX_ITEMS // 2]
+    prototype = default_buffer_prototype()
+    left = iter(todo)
+    done = 0
+
+    async def worker() -> None:
+        nonlocal done
+        for store, key, size in left:
+            if stop is not None and stop.is_set():
+                return
+            await store.get(key, prototype, SuffixByteRequest(size))
+            done += 1
+
+    async def run() -> None:
+        await asyncio.gather(*(worker() for _ in range(concurrency)))
+
+    if todo:
+        asyncio.run(run())
+    return done

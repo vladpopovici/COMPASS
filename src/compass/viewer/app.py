@@ -21,6 +21,7 @@ import argparse
 import html
 import logging
 import sys
+import threading
 from pathlib import Path
 
 from ..core.storage import S3Location, as_location
@@ -84,6 +85,16 @@ def help_html() -> str:
         body += "".join(f"<tr><td><b>{html.escape(k)}</b></td>"
                         f"<td>&nbsp;&nbsp;{html.escape(d)}</td></tr>" for k, d in rows)
     return f"<table>{body}</table>"
+
+
+def prefetch_indexes(raster, stop: threading.Event) -> None:
+    """Body of the prefetch thread. Only a speed-up: tiles read what they
+    need themselves, and report their own errors."""
+    try:
+        n = raster.prefetch_indexes(stop)
+        logging.getLogger(__name__).debug("%d shard indexes prefetched", n)
+    except Exception:
+        logging.getLogger(__name__).debug("prefetching shard indexes failed", exc_info=True)
 
 
 def positive_int(text: str) -> int:
@@ -174,6 +185,11 @@ def main(argv: list[str] | None = None) -> int:
         raster = ZarrRaster(args.slide)
     except (OSError, ValueError, ImportError) as e:
         parser.error(str(e))
+    stop_prefetch, prefetch = threading.Event(), None
+    if isinstance(args.slide, S3Location):
+        prefetch = threading.Thread(target=prefetch_indexes, args=(raster, stop_prefetch),
+                                    name="index-prefetch", daemon=True)
+        prefetch.start()
     workers = args.workers or (WORKERS_REMOTE if isinstance(args.slide, S3Location) else WORKERS_LOCAL)
     canvas = SlideCanvas(raster,
                          tile_size=args.tile_size,
@@ -273,6 +289,9 @@ def main(argv: list[str] | None = None) -> int:
         save_settings(canvas.state)
     if annot is not None:
         annot.close()
+    stop_prefetch.set()
+    if prefetch is not None:
+        prefetch.join(timeout=5)
     canvas.close()  # stop tile reads before the interpreter shuts down
     return rc
 

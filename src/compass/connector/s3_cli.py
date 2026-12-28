@@ -91,10 +91,13 @@ def list_stores(where: S3Location) -> list[tuple[str, bool]]:
 
 
 def bench(where: str, *, level: int = 0, tiles: int = 100, size: int = 512,
-          workers: int = 8, seed: int = 0) -> dict[str, float]:
-    """Read random aligned tiles of one level, as the viewer does."""
+          workers: int = 8, seed: int = 0, prefetch: bool = False) -> dict[str, float]:
+    """Read random aligned tiles of one level, as the viewer does. With
+    ``prefetch``, after reading the shard indexes (counted in ``open_s``)."""
     t = time.perf_counter()
     r = ZarrRaster(where)
+    if prefetch:
+        r.prefetch_indexes()
     opened = time.perf_counter() - t
     w, h = r.widths[level], r.heights[level]
     rng = np.random.default_rng(seed)
@@ -137,6 +140,8 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("slide")
     q.add_argument("--level", type=int, default=0)
     q.add_argument("--tiles", type=int, default=100)
+    q.add_argument("--prefetch", action="store_true",
+                   help="read all shard indexes first, as the viewer does in the background")
     q.add_argument("--workers", type=int, default=8)
     return p
 
@@ -149,7 +154,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(name if complete else f"{name}\tINCOMPLETE")
             return 0
         if a.command == "bench":
-            b = bench(a.slide, level=a.level, tiles=a.tiles, workers=a.workers)
+            b = bench(a.slide, level=a.level, tiles=a.tiles, workers=a.workers, prefetch=a.prefetch)
             print(f"opened in {b['open_s']:.2f} s; tile {b['median_ms']:.0f} ms median, {b['p95_ms']:.0f} ms p95; "
                   f"{b['tiles_per_s']:.0f} tiles/s, {b['decoded_mb_per_s']:.0f} MB/s decoded")
             return 0

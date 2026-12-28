@@ -93,6 +93,7 @@ r.get_region_px(20_000, 30_000, 512, 512, level=0)
 compass-s3 push slides/*.zarr s3://bucket/pyramids     # run again to resume
 compass-s3 ls s3://bucket/pyramids                     # marks incomplete stores
 compass-s3 bench s3://bucket/pyramids/slide.zarr       # time per tile; also takes a local path
+compass-s3 bench --prefetch s3://bucket/...            # after reading the shard indexes, like the viewer
 ```
 
 - **Interrupted copies.** A missing shard reads as white, like an area that was

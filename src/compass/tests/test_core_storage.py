@@ -90,6 +90,25 @@ def test_shard_index_is_read_once(slide):
     assert len(suffix) == 1
 
 
+def test_prefetched_indexes_are_not_read_again(slide):
+    import threading
+
+    import zarr
+    counting = Counting(zarr.storage.LocalStore(slide, read_only=True))
+    root = zarr.open_group(storage._IndexCachingStore(counting), mode="r")
+    levels = [root["0"], root["1"]]
+    stop = threading.Event()
+    stop.set()
+    assert storage.prefetch_shard_indexes(levels, stop=stop) == 0
+    # shards of 512 px: 2 x 3 at level 0 (900 x 1300), 1 x 2 at level 1
+    assert storage.prefetch_shard_indexes(levels) == 8
+    n = sum(isinstance(r, storage.SuffixByteRequest) for _, r in counting.keys)
+    np.testing.assert_array_equal(levels[0][:], ZarrRaster(slide).get_plane(0))
+    levels[1][:]
+    assert n == 8 == sum(isinstance(r, storage.SuffixByteRequest) for _, r in counting.keys)
+    assert ZarrRaster(slide).prefetch_indexes() == 0        # local slides need none
+
+
 @pytest.fixture
 def bucket(monkeypatch, tmp_path):
     server = pytest.importorskip("moto.server").ThreadedMotoServer(port=0)
@@ -118,6 +137,8 @@ def test_push_and_read_back(bucket, slide, capsys):
     capsys.readouterr()
     assert s3_cli.main(["push", str(slide), bucket]) == 0 and "already there" in capsys.readouterr().out
     assert s3_cli.main(["bench", f"{bucket}/slide.zarr", "--tiles", "5"]) == 0
+    assert s3_cli.main(["bench", f"{bucket}/slide.zarr", "--tiles", "5", "--prefetch"]) == 0
+    assert ZarrRaster(f"{bucket}/slide.zarr").prefetch_indexes() == 8
 
 
 def test_interrupted_push_cannot_be_opened_and_resumes(bucket, slide, monkeypatch, capsys):

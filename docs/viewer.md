@@ -72,7 +72,9 @@ uv run python -m compass.viewer s3://bucket/pyramids/slide.zarr
 Only the tiles on screen (and one ring around them) are downloaded, into the
 RAM cache; nothing is written to the disk. A larger `--cache-mb` saves
 downloading an area again. Annotation stores (`--annot`) must still be local
-files. How to put slides into a bucket, and all settings, are in
+files. The shard indexes of the slide (about 1 kB per shard) are read in the
+background at start, so that a new area needs one request per tile, not two.
+How to put slides into a bucket, and all settings, are in
 [`index.md`](index.md), *Slides on S3*.
 
 # The screen

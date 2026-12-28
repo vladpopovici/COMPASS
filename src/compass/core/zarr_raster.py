@@ -7,6 +7,7 @@
 
 __author__ = "Vlad Popovici <popovici@bioxlab.org>"
 
+import threading
 from os import PathLike
 from pathlib import Path
 from typing import Sequence
@@ -19,7 +20,8 @@ from zarr.codecs.blosc import BloscShuffle
 
 from .magnif import Magnification
 from .pyramid import PyramidalRaster
-from .storage import Location, S3Location, as_location, open_zarr_group
+from .storage import (Location, S3Location, as_location, open_zarr_group,
+                      prefetch_shard_indexes)
 from .types import ImageShape
 
 FORMAT_VERSION = 2  # version 1 was the HDF5 layout (legacy compass.legacy._mri)
@@ -97,6 +99,12 @@ class ZarrRaster(PyramidalRaster):
         """Per-level attributes (mpp_x, mpp_y, objective_power, scale_factor)."""
         self._check_level(level)
         return dict(self._levels[level].attrs)
+
+    def prefetch_indexes(self, stop: threading.Event | None = None) -> int:
+        """For a slide on S3: read the shard indexes of all levels, coarsest
+        first (see :func:`compass.core.storage.prefetch_shard_indexes`).
+        Does nothing for a local slide."""
+        return prefetch_shard_indexes(reversed(self._levels), stop=stop)
 
     def _check_level(self, level: int) -> None:
         if level < 0 or level >= self.nlevels:
