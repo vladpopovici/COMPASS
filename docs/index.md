@@ -70,6 +70,43 @@ package itself needs neither system library either.
   DataFrames, geopandas GeoDataFrames — never one Python object per
   annotation.
 
+# Slides on S3
+
+Wherever a slide is opened for reading (`ZarrRaster`, `LabelMap`, the viewer),
+`s3://bucket/key` works like a local path. Tiles are fetched one by one;
+there is no local copy.
+
+```python
+from compass.core import ZarrRaster
+r = ZarrRaster("s3://bucket/pyramids/slide.zarr")
+r.get_region_px(20_000, 30_000, 512, 512, level=0)
+```
+
+| Setting | Where it is looked for, first match wins |
+|---|---|
+| Keys | profile named by `COMPASS_S3_PROFILE`; `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY`; profile named by `AWS_PROFILE`, else `default` |
+| Endpoint | `COMPASS_S3_ENDPOINT`; `AWS_ENDPOINT_URL_S3`; `AWS_ENDPOINT_URL`; `endpoint_url` of the profile |
+
+`compass-s3` copies stores into a bucket and checks them:
+
+```bash
+compass-s3 push slides/*.zarr s3://bucket/pyramids     # run again to resume
+compass-s3 ls s3://bucket/pyramids                     # marks incomplete stores
+compass-s3 bench s3://bucket/pyramids/slide.zarr       # time per tile; also takes a local path
+```
+
+- **Interrupted copies.** A missing shard reads as white, like an area that was
+  never scanned. `push` therefore writes the root `zarr.json` last: a store that
+  is not complete cannot be opened. Other copying tools (`aws s3 sync`,
+  `rclone`) do not guarantee this.
+- **Do not replace a slide while it is open.** Shard indexes are kept in memory.
+- **Worker processes** (PyTorch data loaders): open the raster inside each
+  worker, not before they are forked.
+- **Writing** (ingestion, label maps, annotations) stays local.
+
+For new code, `compass.core.open_zarr_group(where)` opens any Zarr group from
+either place. The reader is `core/storage.py`.
+
 # Installation and tests
 
 The project is managed with [`uv`](https://docs.astral.sh/uv/).
@@ -79,6 +116,7 @@ uv sync                     # core deps + dev group
 uv sync --extra connector   # + ingestion/export: pyvips, OpenSlide, tifffile
 uv sync --extra processing  # + scikit-image, scikit-learn, OpenCV, SimpleITK
 uv sync --extra viewer      # + vispy, PySide6, psygnal (needs OpenGL)
+uv sync --extra s3          # + obstore: slides in an S3 bucket
 ```
 
 `pyvips` and `openslide-python` are bindings; the connector also needs the

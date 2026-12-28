@@ -48,6 +48,15 @@ datasets, versioning, cloud object storage). This workload is write-once
 (at ingestion), read-many, local-only — the transactional/versioning
 machinery isn't needed and would be a dependency taken on for nothing.
 
+**Reading from S3 (2026-12-28)**: slides may also live in an S3 bucket, so
+that a laptop or a cluster can use terabytes it cannot hold. This changes
+only where bytes come from: `core/storage.py` hands `ZarrRaster` a zarr
+`ObjectStore` (obstore, optional extra `s3`) instead of a folder. Stores stay
+write-once and read-only when remote. Shard indexes are cached in memory,
+because zarr re-reads the index before every chunk, which would double the
+round trips. No tile cache on disk for now: the viewer's RAM cache covers a
+session.
+
 **Practical notes**:
 - Use `hdf5plugin`-equivalent fast codecs (blosc/zstd) rather than gzip —
   decompression speed matters more than ratio here.

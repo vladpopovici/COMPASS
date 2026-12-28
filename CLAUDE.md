@@ -4,7 +4,8 @@ Desktop (non-browser) Python application for viewing large pathology whole-slide
 images (rasters up to ~200,000 x 200,000 px, multi-channel, micron-calibrated)
 together with millions of associated vector/raster annotations
 (cell-level points, region polygons, segmentation maps, sparse molecular
-profiles). Local-only: no browser, no JS, single Qt process.
+profiles). No browser, no JS, single Qt process. Slides are local or
+read-only in an S3 bucket; everything else is local.
 
 Full design rationale and decision log: @docs/architecture.md
 
@@ -18,6 +19,8 @@ src/compass/
                 # SQLite/R-tree <-> geopandas/polars, legacy API).
                 # Minimal deps. Everything else depends on this; this
                 # depends on nothing else in this project.
+                # storage.py opens local or s3:// stores (extra "s3";
+                # obstore imported lazily).
   connector/    # AnnData/SpatialData conversion, WSI ingestion
                 # (OpenSlide / Bio-Formats), pyvips pyramid writer.
                 # Heavy/volatile deps isolated here (optional-dependency

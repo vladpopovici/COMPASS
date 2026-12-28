@@ -46,7 +46,7 @@ uv run python -m compass.viewer slide.zarr
 |---|---|---|
 | `--tile-size N` | 512 | Tile edge in pixels. Keep it equal to the store's chunk size (512 for stores written by `wsi2zarr` / `ometiff2zarr`) so one tile maps to whole chunks |
 | `--cache-mb N` | 768 | RAM budget for decoded tiles |
-| `--workers N` | 2 | Background tile-reader threads |
+| `--workers N` | 2, or 8 on S3 | Background tile-reader threads |
 | `--annot FILE` | none | Annotation store (`.ann.sqlite`) drawn over the slide; repeat for several. See [Annotations](#annotations) |
 | `--colors TOML` | palette | Group colours for the overlay |
 | `--show-annot` | off | Start with every annotation group shown; by default none is, and you tick them in the panel |
@@ -59,6 +59,21 @@ The slide must be a Zarr pyramid written by
 `compass.connector.wsi2zarr`, `compass.connector.ometiff2zarr` or
 `compass.core.write_pyramid`. The viewer never reads `.ndpi`/`.mrxs`/…
 directly (architecture §3): convert first.
+
+## Slides on S3 {#slides-on-s3}
+
+```bash
+uv sync --extra viewer --extra s3
+export COMPASS_S3_PROFILE=cesnet                          # a profile of ~/.aws
+export COMPASS_S3_ENDPOINT=https://s3.cl4.du.cesnet.cz
+uv run python -m compass.viewer s3://bucket/pyramids/slide.zarr
+```
+
+Only the tiles on screen (and one ring around them) are downloaded, into the
+RAM cache; nothing is written to the disk. A larger `--cache-mb` saves
+downloading an area again. Annotation stores (`--annot`) must still be local
+files. How to put slides into a bucket, and all settings, are in
+[`index.md`](index.md), *Slides on S3*.
 
 # The screen
 

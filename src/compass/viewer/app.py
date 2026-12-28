@@ -23,7 +23,11 @@ import logging
 import sys
 from pathlib import Path
 
+from ..core.storage import S3Location, as_location
 from .state import DEFAULT_MAX_OBJECTS
+
+#: tile reader threads; reads from a bucket mostly wait for the network
+WORKERS_LOCAL, WORKERS_REMOTE = 2, 8
 
 #: main-window shortcuts (the canvas' own keys live in navigation.CANVAS_KEYS)
 APP_KEYS: list[tuple[str, str]] = [
@@ -94,16 +98,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="compass.viewer",
         description="COMPASS whole-slide viewer")
-    parser.add_argument("slide", type=Path,
-                        help="path to a pyramidal Zarr store "
-                             "(see compass.connector.wsi2zarr)")
+    parser.add_argument("slide", type=as_location,
+                        help="pyramidal Zarr store (see compass.connector.wsi2zarr): "
+                             "a local path or s3://bucket/key")
     parser.add_argument("--tile-size", type=int, default=512,
                         help="tile edge in pixels (default: 512, "
                              "matching the ingestion chunk size)")
     parser.add_argument("--cache-mb", type=int, default=768,
                         help="decoded-tile RAM budget in MB (default: 768)")
-    parser.add_argument("--workers", type=int, default=2,
-                        help="tile reader threads (default: 2)")
+    parser.add_argument("--workers", type=positive_int, default=None,
+                        help=f"tile reader threads (default: {WORKERS_LOCAL}, "
+                             f"or {WORKERS_REMOTE} for a slide on S3)")
     parser.add_argument("--annot", type=Path, action="append", default=[], metavar="FILE",
                         help="annotation store (.ann.sqlite) to draw over the slide; "
                              "repeat for several")
@@ -165,11 +170,15 @@ def main(argv: list[str] | None = None) -> int:
     elif args.colors or args.show_annot:
         parser.error("--colors and --show-annot need at least one --annot")
 
-    raster = ZarrRaster(args.slide)
+    try:
+        raster = ZarrRaster(args.slide)
+    except (OSError, ValueError, ImportError) as e:
+        parser.error(str(e))
+    workers = args.workers or (WORKERS_REMOTE if isinstance(args.slide, S3Location) else WORKERS_LOCAL)
     canvas = SlideCanvas(raster,
                          tile_size=args.tile_size,
                          cache_bytes=args.cache_mb * 2 ** 20,
-                         max_workers=args.workers)
+                         max_workers=workers)
 
     win = QtWidgets.QMainWindow()
     win.setWindowTitle(f"COMPASS — {args.slide.name}")

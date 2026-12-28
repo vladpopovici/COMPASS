@@ -19,6 +19,7 @@ from zarr.codecs.blosc import BloscShuffle
 
 from .magnif import Magnification
 from .pyramid import PyramidalRaster
+from .storage import Location, S3Location, as_location, open_zarr_group
 from .types import ImageShape
 
 FORMAT_VERSION = 2  # version 1 was the HDF5 layout (legacy compass.legacy._mri)
@@ -40,19 +41,17 @@ class ZarrRaster(PyramidalRaster):
         ``scale_factor``.
 
     Args:
-        path: path to the Zarr group (directory).
+        path: the Zarr group: a local directory, or ``s3://bucket/key``
+            (see :mod:`compass.core.storage`).
 
     Note: `as_type` arguments are accepted for interface compatibility but,
     as in the legacy HDF5 implementation, pixels are returned in their
     stored dtype.
     """
 
-    def __init__(self, path: str | Path | PathLike):
-        self._path = Path(path)
-        if not self._path.exists():
-            raise ValueError(f"no such Zarr store: {path}")
-
-        self.__storage = zarr.open_group(str(self._path), mode="r")
+    def __init__(self, path: str | Path | PathLike | S3Location):
+        self._path = as_location(path)
+        self.__storage = open_zarr_group(self._path)
         self._info = dict(self.__storage.attrs)
 
         nlevels = int(self._info["level_count"])
@@ -73,7 +72,8 @@ class ZarrRaster(PyramidalRaster):
             self._pyramid_levels[0, lv] = self._levels[lv].shape[1]  # width
 
     @property
-    def path(self) -> Path:
+    def path(self) -> Location:
+        """A ``Path``, or an ``S3Location`` for a remote slide."""
         return self._path
 
     @property

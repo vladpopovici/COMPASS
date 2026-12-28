@@ -25,6 +25,7 @@ from .labelmap import (LabelMap, LayerMap, Region, find_maps, layer_to_map, map_
                        set_region_zarr, trace_polygons, write_label_map)
 from .magnif import Magnification
 from .pyramid import PyramidalRaster, rasterize_polygon
+from .storage import S3Location, as_location, open_zarr_group
 from .types import ImageShape, Px
 from .zarr_raster import (ZarrRaster, box_downsample, create_level_array, write_pyramid,
                           write_pyramid_attrs)
@@ -47,9 +48,11 @@ __all__ = [
     "Px",
     "PyramidalRaster",
     "Region",
+    "S3Location",
     "SCHEMA_VERSION",
     "SQLITE_DDL",
     "ZarrRaster",
+    "as_location",
     "box_downsample",
     "create_level_array",
     "find_maps",
@@ -57,6 +60,7 @@ __all__ = [
     "layer_to_map",
     "map_path",
     "map_to_layer",
+    "open_zarr_group",
     "rasterize_polygon",
     "read_region",
     "set_label_table",
